@@ -14,6 +14,9 @@ public class OutreachController : ControllerBase
     private static readonly string[] Outcomes = { "sent", "replied", "meeting", "bounced" };
     private static readonly string[] Statuses = { "open", "closed" };
 
+    /// <summary>Days without a reply after the last message before a lead counts as gone cold.</summary>
+    public const int ColdAfterDays = 14;
+
     private readonly OutreachDb _db;
 
     public OutreachController(OutreachDb db) => _db = db;
@@ -81,14 +84,17 @@ public class OutreachController : ControllerBase
             while (await reader.ReadAsync())
             {
                 var lead = new LeadView(reader.GetInt32(0), reader.GetString(1), reader.GetString(2),
-                    reader.GetString(3), reader.GetString(4), new List<TouchView>());
+                    reader.GetString(3), reader.GetString(4), false, new List<TouchView>());
                 leads.Add(lead);
                 byId[lead.Id] = lead;
             }
         }
 
+        // LAG gives the days since the lead's previous touch (null for the first one).
         await using (var cmd = new NpgsqlCommand("""
-            SELECT t.lead_id, t.id, c.name, t.channel, t.step, t.sent_at, t.outcome
+            SELECT t.lead_id, t.id, c.name, t.channel, t.step, t.sent_at, t.outcome,
+                   FLOOR(EXTRACT(EPOCH FROM t.sent_at - LAG(t.sent_at) OVER (PARTITION BY t.lead_id ORDER BY t.sent_at)) / 86400)::int
+                       AS days_since_previous
             FROM public.outreach_touches t
             JOIN public.outreach_campaigns c ON c.id = t.campaign_id
             ORDER BY t.sent_at
@@ -98,11 +104,20 @@ public class OutreachController : ControllerBase
             while (await reader.ReadAsync())
             {
                 byId[reader.GetInt32(0)].Touches.Add(new TouchView(reader.GetInt32(1), reader.GetString(2),
-                    reader.GetString(3), reader.GetInt32(4), reader.GetDateTime(5), reader.GetString(6)));
+                    reader.GetString(3), reader.GetInt32(4), reader.GetDateTime(5), reader.GetString(6),
+                    reader.IsDBNull(7) ? null : reader.GetInt32(7)));
             }
         }
+        leads = leads.Select(l => l with { GoneCold = IsGoneCold(l) }).ToList();
         return Ok(leads);
     }
+
+    /// <summary>Open, no reply or meeting yet, and the last message went out ColdAfterDays or more ago.</summary>
+    private static bool IsGoneCold(LeadView lead) =>
+        lead.Status == "open"
+        && lead.Touches.Count > 0
+        && !lead.Touches.Any(t => t.Outcome is "replied" or "meeting")
+        && DateTime.UtcNow - lead.Touches.Max(t => t.SentAt) >= TimeSpan.FromDays(ColdAfterDays);
 
     /// <summary>POST /api/outreach/leads - Add a lead.</summary>
     [HttpPost("leads")]
@@ -145,10 +160,15 @@ public class OutreachController : ControllerBase
         await _db.EnsureReadyAsync();
         await using var conn = await _db.DataSource.OpenConnectionAsync();
         // A blank template uses the campaign's name.
+        // DaysAgo is only for the practice data: it sets when the message went out (default: now).
+        var daysAgo = body.DaysAgo ?? 0;
+        if (daysAgo < 0) return BadRequest(new { error = "The date cannot be in the future." });
+
         await using var cmd = new NpgsqlCommand("""
-            INSERT INTO public.outreach_touches (lead_id, campaign_id, channel, step, outcome, template)
+            INSERT INTO public.outreach_touches (lead_id, campaign_id, channel, step, sent_at, outcome, template)
             VALUES (@lead, @campaign, @channel,
-                    (SELECT COUNT(*) FROM public.outreach_touches WHERE lead_id = @lead)::int + 1, @outcome,
+                    (SELECT COUNT(*) FROM public.outreach_touches WHERE lead_id = @lead)::int + 1,
+                    now() - make_interval(days => @daysAgo), @outcome,
                     COALESCE(NULLIF(@template, ''), (SELECT name FROM public.outreach_campaigns WHERE id = @campaign)))
             RETURNING id
             """, conn);
@@ -157,6 +177,7 @@ public class OutreachController : ControllerBase
         cmd.Parameters.AddWithValue("channel", body.Channel);
         cmd.Parameters.AddWithValue("outcome", outcome);
         cmd.Parameters.AddWithValue("template", (body.Template ?? "").Trim());
+        cmd.Parameters.AddWithValue("daysAgo", daysAgo);
         return Ok(new { id = await cmd.ExecuteScalarAsync() });
     }
 
@@ -194,7 +215,8 @@ public class OutreachController : ControllerBase
     }
 
     /// <summary>
-    /// GET /api/outreach/follow-ups - Open leads with no reply or meeting yet whose last message went out 3 or more days ago.
+    /// GET /api/outreach/follow-ups - Open leads with no reply or meeting yet whose last message went out 3 or more days ago,
+    /// and not yet gone cold.
     /// </summary>
     [HttpGet("follow-ups")]
     public async Task<IActionResult> FollowUps()
@@ -202,7 +224,7 @@ public class OutreachController : ControllerBase
         await _db.EnsureReadyAsync();
         var rows = new List<object>();
         await using var conn = await _db.DataSource.OpenConnectionAsync();
-        await using var cmd = new NpgsqlCommand("""
+        await using var cmd = new NpgsqlCommand($"""
             SELECT l.id, l.full_name, l.company,
                    COUNT(t.id) AS touches,
                    MAX(t.sent_at) AS last_sent_at,
@@ -216,6 +238,7 @@ public class OutreachController : ControllerBase
             GROUP BY l.id, l.full_name, l.company
             HAVING NOT BOOL_OR(t.outcome IN ('replied', 'meeting'))
                AND MAX(t.sent_at) < now() - interval '3 days'
+               AND MAX(t.sent_at) >= now() - make_interval(days => {ColdAfterDays})
             ORDER BY MAX(t.sent_at)
             """, conn);
         await using var reader = await cmd.ExecuteReaderAsync();
