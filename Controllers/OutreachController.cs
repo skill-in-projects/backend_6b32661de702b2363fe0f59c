@@ -15,7 +15,7 @@ public class OutreachController : ControllerBase
     private static readonly string[] Statuses = { "open", "closed" };
 
     /// <summary>Days without a reply after the last message before a lead counts as gone cold.</summary>
-    public const int ColdAfterDays = 14;
+    public const int ColdAfterDays = 21;
 
     private readonly OutreachDb _db;
 
@@ -41,6 +41,7 @@ public class OutreachController : ControllerBase
                 delivered = reader.GetInt64(4),
                 replied = reader.GetInt64(5),
                 meeting = reader.GetInt64(6),
+                bounced = reader.GetInt64(7),
             });
         }
         return Ok(rows);
@@ -66,14 +67,14 @@ public class OutreachController : ControllerBase
         await using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
-            var sent = reader.GetInt64(1);
+            var delivered = reader.GetInt64(1);
             var replied = reader.GetInt64(2);
             points.Add(new
             {
                 day = reader.GetDateTime(0).ToString("yyyy-MM-dd"),
-                sent,
+                delivered,
                 replied,
-                rate = sent == 0 ? (double?)null : Math.Round(replied * 100.0 / sent, 1),
+                rate = delivered == 0 ? (double?)null : Math.Round(replied * 100.0 / delivered, 1),
             });
         }
         return Ok(new { windowDays = ReplyTrendSql.WindowDays, points });
