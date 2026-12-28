@@ -52,6 +52,33 @@ public class OutreachController : ControllerBase
         Ok(FunnelSql.Steps.Select(s => new { name = s.Name, sql = s.Sql })
             .Append(new { name = "result", sql = FunnelSql.Result }));
 
+    /// <summary>
+    /// GET /api/outreach/campaigns/funnel/trend - Reply rate for each of the last 14 days, over a moving window of days
+    /// ending on that day. A null rate means no messages went out in that window.
+    /// </summary>
+    [HttpGet("campaigns/funnel/trend")]
+    public async Task<IActionResult> ReplyTrend()
+    {
+        await _db.EnsureReadyAsync();
+        var points = new List<object>();
+        await using var conn = await _db.DataSource.OpenConnectionAsync();
+        await using var cmd = new NpgsqlCommand(ReplyTrendSql.Query, conn);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            var sent = reader.GetInt64(1);
+            var replied = reader.GetInt64(2);
+            points.Add(new
+            {
+                day = reader.GetDateTime(0).ToString("yyyy-MM-dd"),
+                sent,
+                replied,
+                rate = sent == 0 ? (double?)null : Math.Round(replied * 100.0 / sent, 1),
+            });
+        }
+        return Ok(new { windowDays = ReplyTrendSql.WindowDays, points });
+    }
+
     /// <summary>POST /api/outreach/campaigns - Start a new campaign.</summary>
     [HttpPost("campaigns")]
     public async Task<IActionResult> CreateCampaign([FromBody] NewCampaign body)
