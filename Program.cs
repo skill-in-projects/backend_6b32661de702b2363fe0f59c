@@ -98,6 +98,9 @@ if (!string.IsNullOrEmpty(rawConnectionString))
     builder.Configuration["ConnectionStrings:DefaultConnection"] = connectionString;
 }
 
+// Outreach Pulse database access (one shared instance)
+builder.Services.AddSingleton<Backend.Services.OutreachDb>();
+
 // Configure URL for Railway deployment
 var port = Environment.GetEnvironmentVariable("PORT");
 var url = string.IsNullOrEmpty(port) ? "http://0.0.0.0:8080" : $"http://0.0.0.0:{port}";
@@ -109,6 +112,7 @@ var app = builder.Build();
 // This ensures it catches all exceptions in the pipeline
 app.UseMiddleware<Backend.Middleware.GlobalExceptionHandlerMiddleware>();
 app.UseMiddleware<Backend.Middleware.ReadOnlyDatabaseMiddleware>();
+app.UseMiddleware<Backend.Middleware.DatabaseQuotaMiddleware>();
 
 // Enable Swagger in all environments (including production)
 app.UseSwagger();
