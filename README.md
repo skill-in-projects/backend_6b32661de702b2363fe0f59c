@@ -4,7 +4,11 @@
 
 The database connection string is provided by the platform and available in the Squad Room project info. Use it with pgAdmin or DBeaver to inspect your schema locally.
 
-**Swagger API Tester URL:** /swagger
+## Web API
+
+**WebApi URL:** https://webapi6b32661de702b2363fe0f59c-production.up.railway.app
+
+**Swagger API Tester URL:** https://webapi6b32661de702b2363fe0f59c-production.up.railway.app/swagger
 
 ## Google APIs (Gemini, Maps, Speech-to-Text)
 
