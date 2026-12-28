@@ -11,30 +11,21 @@ namespace Backend.Controllers;
 public class OutreachController : ControllerBase
 {
     private static readonly string[] Channels = { "email", "linkedin" };
-    private static readonly string[] Outcomes = { "sent", "replied", "meeting" };
+    private static readonly string[] Outcomes = { "sent", "replied", "meeting", "bounced" };
     private static readonly string[] Statuses = { "open", "closed" };
 
     private readonly OutreachDb _db;
 
     public OutreachController(OutreachDb db) => _db = db;
 
-    /// <summary>GET /api/outreach/campaigns/funnel - Touches sent, replies and meetings per campaign.</summary>
+    /// <summary>GET /api/outreach/campaigns/funnel - Leads per campaign at each stage: sequenced, delivered, replied, meeting.</summary>
     [HttpGet("campaigns/funnel")]
     public async Task<IActionResult> Funnel()
     {
         await _db.EnsureReadyAsync();
         var rows = new List<object>();
         await using var conn = await _db.DataSource.OpenConnectionAsync();
-        await using var cmd = new NpgsqlCommand("""
-            SELECT c.id, c.name, c.channel,
-                   COUNT(t.id) AS sent,
-                   COUNT(t.id) FILTER (WHERE t.outcome IN ('replied', 'meeting')) AS replied,
-                   COUNT(t.id) FILTER (WHERE t.outcome = 'meeting') AS meetings
-            FROM public.outreach_campaigns c
-            LEFT JOIN public.outreach_touches t ON t.campaign_id = c.id
-            GROUP BY c.id, c.name, c.channel
-            ORDER BY c.id
-            """, conn);
+        await using var cmd = new NpgsqlCommand(FunnelSql.Full, conn);
         await using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
@@ -43,13 +34,20 @@ public class OutreachController : ControllerBase
                 id = reader.GetInt32(0),
                 name = reader.GetString(1),
                 channel = reader.GetString(2),
-                sent = reader.GetInt64(3),
-                replied = reader.GetInt64(4),
-                meetings = reader.GetInt64(5),
+                sequenced = reader.GetInt64(3),
+                delivered = reader.GetInt64(4),
+                replied = reader.GetInt64(5),
+                meeting = reader.GetInt64(6),
             });
         }
         return Ok(rows);
     }
+
+    /// <summary>GET /api/outreach/campaigns/funnel/steps - The funnel query as named steps, for the Show query panel.</summary>
+    [HttpGet("campaigns/funnel/steps")]
+    public IActionResult FunnelSteps() =>
+        Ok(FunnelSql.Steps.Select(s => new { name = s.Name, sql = s.Sql })
+            .Append(new { name = "result", sql = FunnelSql.Result }));
 
     /// <summary>POST /api/outreach/campaigns - Start a new campaign.</summary>
     [HttpPost("campaigns")]
