@@ -5,7 +5,7 @@ public record NewCampaign(string Name, string Channel);
 
 public record NewLead(string FullName, string? Company, string? Email);
 
-public record NewTouch(int LeadId, int CampaignId, string Channel, string? Outcome);
+public record NewTouch(int LeadId, int CampaignId, string Channel, string? Outcome, string? Template);
 
 public record TouchOutcome(string Outcome);
 

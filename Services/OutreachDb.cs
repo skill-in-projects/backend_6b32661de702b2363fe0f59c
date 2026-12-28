@@ -86,6 +86,13 @@ public class OutreachDb
         """,
         "CREATE INDEX IF NOT EXISTS outreach_touches_lead_idx ON public.outreach_touches (lead_id)",
         "CREATE INDEX IF NOT EXISTS outreach_touches_campaign_idx ON public.outreach_touches (campaign_id)",
+        // Message template per touch. Older touches use their campaign's name as the template.
+        "ALTER TABLE public.outreach_touches ADD COLUMN IF NOT EXISTS template text NOT NULL DEFAULT ''",
+        """
+        UPDATE public.outreach_touches t SET template = c.name
+        FROM public.outreach_campaigns c
+        WHERE c.id = t.campaign_id AND t.template = ''
+        """,
     };
 
     private static readonly string[] SampleStatements =
@@ -102,8 +109,8 @@ public class OutreachDb
             ('Noa Friedman', 'Brightwave', 'noa@brightwave.example', 'open')
         """,
         """
-        INSERT INTO public.outreach_touches (lead_id, campaign_id, channel, step, sent_at, outcome)
-        SELECT l.id, c.id, v.channel, v.step, now() - v.age, v.outcome
+        INSERT INTO public.outreach_touches (lead_id, campaign_id, channel, step, sent_at, outcome, template)
+        SELECT l.id, c.id, v.channel, v.step, now() - v.age, v.outcome, c.name
         FROM (VALUES
             ('Maya Cohen', 'Spring intro email', 'email', 1, interval '12 days', 'replied'),
             ('Maya Cohen', 'CTO LinkedIn outreach', 'linkedin', 2, interval '10 days', 'meeting'),

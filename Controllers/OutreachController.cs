@@ -144,17 +144,39 @@ public class OutreachController : ControllerBase
 
         await _db.EnsureReadyAsync();
         await using var conn = await _db.DataSource.OpenConnectionAsync();
+        // A blank template uses the campaign's name.
         await using var cmd = new NpgsqlCommand("""
-            INSERT INTO public.outreach_touches (lead_id, campaign_id, channel, step, outcome)
+            INSERT INTO public.outreach_touches (lead_id, campaign_id, channel, step, outcome, template)
             VALUES (@lead, @campaign, @channel,
-                    (SELECT COUNT(*) FROM public.outreach_touches WHERE lead_id = @lead)::int + 1, @outcome)
+                    (SELECT COUNT(*) FROM public.outreach_touches WHERE lead_id = @lead)::int + 1, @outcome,
+                    COALESCE(NULLIF(@template, ''), (SELECT name FROM public.outreach_campaigns WHERE id = @campaign)))
             RETURNING id
             """, conn);
         cmd.Parameters.AddWithValue("lead", body.LeadId);
         cmd.Parameters.AddWithValue("campaign", body.CampaignId);
         cmd.Parameters.AddWithValue("channel", body.Channel);
         cmd.Parameters.AddWithValue("outcome", outcome);
+        cmd.Parameters.AddWithValue("template", (body.Template ?? "").Trim());
         return Ok(new { id = await cmd.ExecuteScalarAsync() });
+    }
+
+    /// <summary>
+    /// GET /api/outreach/replies/by-template - Replies credited to each message template. Each lead's first reply
+    /// is credited to one touch: the last touch sent before the reply, or the reply touch itself if there was none.
+    /// </summary>
+    [HttpGet("replies/by-template")]
+    public async Task<IActionResult> RepliesByTemplate()
+    {
+        await _db.EnsureReadyAsync();
+        var rows = new List<object>();
+        await using var conn = await _db.DataSource.OpenConnectionAsync();
+        await using var cmd = new NpgsqlCommand(ReplyCreditSql.Query, conn);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(new { template = reader.GetString(0), replies = reader.GetInt64(1) });
+        }
+        return Ok(rows);
     }
 
     /// <summary>PUT /api/outreach/touches/{id} - Record what came back: sent, replied or meeting.</summary>
